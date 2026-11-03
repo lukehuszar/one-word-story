@@ -8,7 +8,7 @@ import webpush from "npm:web-push@3.6.7";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 const APP_URL = "https://one-word-story-roan.vercel.app";
-const HOLD_MS = 30_000; // "your turn" waits this long so the previous player can still Undo
+const HOLD_MS = 15_000; // "your turn" waits this long so the previous player can still Undo
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false },
@@ -155,7 +155,7 @@ Deno.serve(async (req) => {
   let ev: Record<string, string>;
   try { ev = await req.json(); } catch { return new Response("Bad request", { status: 400, headers: cors }); }
 
-  // Answer right away; do the (possibly 30-second) work in the background
+  // Answer right away; do the (possibly 15-second) work in the background
   EdgeRuntime.waitUntil(handle(ev).catch((e) => console.error("handle failed", e)));
   return new Response(JSON.stringify({ accepted: true }), { status: 202, headers: { ...cors, "Content-Type": "application/json" } });
 });

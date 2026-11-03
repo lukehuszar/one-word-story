@@ -23,9 +23,9 @@ It has become popular with my friends. It is no replacement for the original gam
 ## Features
 
 - **Turn-based stories** with any number of players. The creator goes first; turns rotate in order.
-- **Turn timers** from 10 seconds (for a live, fast game) to 7 days (for a slow one), adjustable mid-story. Players who run out of time are skipped automatically; a story ends on its own after two full rounds with no new words.
+- **Turn timers** from 10 seconds (for a live, fast game) to 7 days (for a slow one), adjustable mid-story. Players who run out of time are skipped automatically, and anyone can skip their own turn; a story ends on its own after two full rounds with no new words.
 - **Punctuation and formatting:** a word can carry punctuation (`"Heavens!"`), close the previous sentence (`. Then`), be bold or italic, or start a new line or paragraph.
-- **30-second undo** for the word you just played (the "your turn" notification is held back for those 30 seconds, so an undo doesn't send a false alarm).
+- **15-second undo** for the word you just played (the "your turn" notification is held back for those 15 seconds, so an undo doesn't send a false alarm).
 - **Live updates:** words appear on everyone's screen as they're played.
 - **Push notifications** when it's your turn, when you're added to a story, and when a story finishes.
 - **Installable app (PWA):** add it to your home screen on Android or iPhone; it opens instantly and the shell works offline.
@@ -51,7 +51,7 @@ It has become popular with my friends. It is no replacement for the original gam
 The main design decision was to put **all of the game's rules in the database** rather than in the browser.
 
 - **The browser can only read.** Row Level Security policies let a signed-in user see only the stories they belong to, and give no one permission to insert, update or delete game data directly. That closes off the obvious cheats (playing out of turn, editing someone else's word, skipping another player).
-- **Every action is a Postgres function** (`submit_word`, `undo_last_word`, `leave_game`, `reopen_story`, ...). Each one checks who is calling, validates the input, and locks the game row (`SELECT ... FOR UPDATE`) so two players acting at the same moment can't corrupt the turn order. The word-format rules are enforced twice: in JavaScript for instant feedback, and in SQL as the source of truth.
+- **Every action is a Postgres function** (`submit_word`, `undo_last_word`, `skip_turn`, `leave_game`, `reopen_story`, ...). Each one checks who is calling, validates the input, and locks the game row (`SELECT ... FOR UPDATE`) so two players acting at the same moment can't corrupt the turn order. The word-format rules are enforced twice: in JavaScript for instant feedback, and in SQL as the source of truth.
 - **Timers run on the server.** A `pg_cron` job checks every minute for expired turns, so a story keeps moving even when nobody has the app open.
 - **Notifications are event-driven.** Database triggers on turn changes call a small Supabase Edge Function over HTTP, which sends Web Push messages to each of the player's devices.
 

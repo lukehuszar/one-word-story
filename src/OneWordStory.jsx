@@ -37,9 +37,23 @@ const ENTRY_RE = new RegExp(
   "u"
 );
 
-// Phone keyboards auto-curl quotes, which look wrong in the story font, so everything is stored and shown straight
+// Words are stored with straight quotes (phone keyboards auto-curl theirs, so input is normalised here and on the server)
 function straighten(str) {
   return str.replace(/[“”„‟]/g, '"').replace(/[‘’‚‛]/g, "'");
+}
+
+// Words that really start with an apostrophe, so 'tis gets ’ rather than an opening ‘
+const LEADING_APOSTROPHE = /^(?:\d|(?:tis|twas|twere|twill|til|em|cause|cos|bout|round|neath|n)\b)/i;
+
+// IM Fell English draws the straight " and ' as closing curls, so every quote looks the same way round.
+// For display, turn them into real curly quotes. Before the word = opening; inside or after it = closing.
+function curlQuotes(text, allClosing = false) {
+  const wordStart = allClosing ? 0 : text.search(/[\p{L}\p{N}]/u);
+  return text.replace(/["']/g, (q, i) => {
+    const opening = i < wordStart || wordStart === -1;
+    if (q === '"') return opening ? "“" : "”";
+    return opening && !LEADING_APOSTROPHE.test(text.slice(i + 1)) ? "‘" : "’";
+  });
 }
 
 function parseEntry(input) {
@@ -55,7 +69,9 @@ function parseEntry(input) {
 function splitEntry(rawText) {
   const text = straighten(rawText); // also fixes older entries saved with curly quotes
   const m = /^([^\s\p{L}\p{N}]{1,3})\s+(.+)$/u.exec(text);
-  return m ? { tail: m[1], body: m[2] } : { tail: "", body: text };
+  return m
+    ? { tail: curlQuotes(m[1], true), body: curlQuotes(m[2]) } // a tail closes the previous word, so its quotes close
+    : { tail: "", body: curlQuotes(text) };
 }
 
 // A player's own row in a game (null if they were never in it)
@@ -80,6 +96,7 @@ function turnSeconds(g) {
 }
 
 const TURN_PRESETS = [3600, 21600, 43200, 86400, 172800]; // 1, 6, 12, 24, 48 hours
+const UNDO_SECONDS = 15; // keep in step with undo_last_word (allows 5 s more for latency) and HOLD_MS in send-push
 const MIN_TURN_SECONDS = 10;
 const MAX_TURN_SECONDS = 7 * 24 * 3600;
 
@@ -956,6 +973,7 @@ const css = `
   .fmt-btn:hover:not(:disabled) { border-color: var(--accent); }
   .fmt-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .fmt-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .skip-btn { margin-left: auto; }
 
   .inline-form { display: flex; gap: 8px; }
   .inline-form input {
@@ -1973,6 +1991,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const [undoUntil, setUndoUntil] = useState(0); // ms timestamp; the undo button shows until then
   const [undoLeft, setUndoLeft] = useState(0);
   const [undoing, setUndoing] = useState(false);
+  const [skipping, setSkipping] = useState(false);
   const [draftSeconds, setDraftSeconds] = useState(null); // turn time being edited, not yet saved
   const [applyingTime, setApplyingTime] = useState(false);
   const lastAdvanceRef = useRef(0);
@@ -2020,7 +2039,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   // Discard an unsaved timer edit whenever the saved value changes
   useEffect(() => { setDraftSeconds(null); }, [game?.turn_time_limit_seconds]);
 
-  // Undo countdown (30 seconds after submitting a word)
+  // Undo countdown (starts when a word is submitted)
   useEffect(() => {
     if (!undoUntil) return;
     const tick = () => {
@@ -2094,13 +2113,33 @@ function GamePlayScreen({ gameId, userId, onBack }) {
       setBold(false);
       setItalic(false);
       setBrk("none");
-      setUndoUntil(Date.now() + 30000);
+      setUndoUntil(Date.now() + UNDO_SECONDS * 1000);
       showToast("Word added!");
       await loadGame();
     } catch (e) {
       setError(e.message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleSkip() {
+    if (game.consecutive_skips + 1 >= 2 * activePlayerCount
+        && !confirm("Everyone has skipped for two full rounds, so skipping now will end this story.\n\nSkip anyway?")) return;
+    setError("");
+    setSkipping(true);
+    try {
+      const ended = await rpc("skip_turn", { p_game: gameId });
+      setWordInput("");
+      setBold(false);
+      setItalic(false);
+      setBrk("none");
+      showToast(ended ? "Story completed!" : "Turn skipped");
+      await loadGame(false);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSkipping(false);
     }
   }
 
@@ -2227,6 +2266,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const playerOrder = [...(game.game_players || [])].sort(
     (a, b) => (!!a.left_at - !!b.left_at) || a.player_order - b.player_order
   ); // active players in turn order, then anyone who left
+  const activePlayerCount = playerOrder.filter((p) => !p.left_at).length;
   const currentSeconds = turnSeconds(game);
   const lastWord = words[words.length - 1];
   const canUndo = game.status === "active" && undoLeft > 0 && lastWord?.user_id === userId;
@@ -2358,6 +2398,11 @@ function GamePlayScreen({ gameId, userId, onBack }) {
                   disabled={!words.length}
                   onClick={() => setBrk(b => (b === "para" ? "none" : "para"))}
                 >¶ New paragraph</button>
+                {activePlayerCount > 1 && (
+                  <button type="button" className="fmt-btn skip-btn" onClick={handleSkip} disabled={skipping || submitting}>
+                    {skipping ? <span className="spinner" /> : "Skip turn →"}
+                  </button>
+                )}
               </div>
             )}
 

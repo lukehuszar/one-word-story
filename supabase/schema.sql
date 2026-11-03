@@ -283,7 +283,7 @@ begin
    where id = p_game;
 end $$;
 
--- The author can take back their last word for 30 seconds (35 s server-side for latency)
+-- The author can take back their last word for 15 seconds (20 s server-side for latency)
 create or replace function public.undo_last_word(p_game uuid)
  returns jsonb language plpgsql security definer set search_path to 'public'
 as $$
@@ -304,8 +304,8 @@ begin
   if not found or w.user_id <> auth.uid() then
     raise exception 'Only the most recent word can be undone, and only by its author.';
   end if;
-  if w.created_at < now() - interval '35 seconds' then
-    raise exception 'The 30-second undo window has passed.';
+  if w.created_at < now() - interval '20 seconds' then
+    raise exception 'The 15-second undo window has passed.';
   end if;
 
   delete from story_words where id = w.id;
@@ -319,6 +319,37 @@ begin
 
   return jsonb_build_object(
     'word_text', w.word_text, 'bold', w.bold, 'italic', w.italic, 'break_before', w.break_before);
+end $$;
+
+-- The current player passes: same effect as their timer running out, so it counts toward
+-- the two-quiet-rounds rule. Returns true if this skip ended the story.
+create or replace function public.skip_turn(p_game uuid)
+ returns boolean language plpgsql security definer set search_path to 'public'
+as $$
+declare g public.games%rowtype; n int; skips int;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+
+  select * into g from games where id = p_game for update;
+  if not found or g.status <> 'active' then raise exception 'Game is not active'; end if;
+  if g.current_turn_user_id is distinct from auth.uid() then raise exception 'Not your turn.'; end if;
+
+  select count(*) into n from game_players where game_id = p_game and left_at is null;
+  if n < 2 then raise exception 'There is no one to pass the turn to.'; end if;
+
+  skips := g.consecutive_skips + 1;
+  if skips >= 2 * n then
+    update games set status = 'completed', completed_at = now(), consecutive_skips = skips
+     where id = p_game;
+    return true;
+  end if;
+
+  update games
+     set current_turn_user_id = _next_player(p_game, auth.uid()),
+         turn_deadline = now() + make_interval(secs => turn_time_limit_seconds),
+         consecutive_skips = skips
+   where id = p_game;
+  return false;
 end $$;
 
 create or replace function public.add_player(p_game uuid, p_user uuid)
@@ -554,7 +585,7 @@ revoke execute on all functions in schema public from public, anon, authenticate
 grant execute on function
   public.is_game_member(uuid), public.is_game_player(uuid),
   public.advance_game_if_expired(uuid), public.create_game(text, integer, uuid[]),
-  public.submit_word(uuid, text, boolean, boolean, text), public.undo_last_word(uuid),
+  public.submit_word(uuid, text, boolean, boolean, text), public.undo_last_word(uuid), public.skip_turn(uuid),
   public.add_player(uuid, uuid), public.leave_game(uuid), public.rejoin_game(uuid, uuid),
   public.end_game(uuid), public.reopen_story(uuid), public.set_game_archived(uuid, boolean),
   public.delete_story_for_me(uuid), public.set_turn_time_limit(uuid, integer),
