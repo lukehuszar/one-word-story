@@ -100,6 +100,32 @@ function turnSeconds(g) {
   return g?.turn_time_limit_seconds || 86400;
 }
 
+// Player colours (RGB, used as a translucent marker on the parchment). game_players.color_idx is an index
+// into this list, given when a player joins (migration 14). Older rows without one fall back to turn order.
+const PLAYER_COLORS = [
+  "255, 196, 60",  // gold
+  "80, 160, 255",  // blue
+  "255, 130, 180", // pink
+  "120, 210, 120", // green
+  "175, 140, 255", // lavender
+  "255, 150, 80",  // orange
+  "70, 205, 200",  // teal
+  "240, 95, 95",   // red
+  "190, 225, 70",  // lime
+  "200, 150, 110", // clay
+];
+function playerColor(p) {
+  const i = Number.isInteger(p?.color_idx) ? p.color_idx : (p?.player_order ?? 0);
+  return PLAYER_COLORS[((i % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length];
+}
+const PLAYER_COLORS_KEY = "ows-player-colors"; // "1" = always colour the story by author
+function getPlayerColorsOn() {
+  try { return localStorage.getItem(PLAYER_COLORS_KEY) === "1"; } catch { return false; }
+}
+function savePlayerColorsOn(on) {
+  try { localStorage.setItem(PLAYER_COLORS_KEY, on ? "1" : "0"); } catch { /* storage unavailable */ }
+}
+
 const TURN_PRESETS = [3600, 21600, 43200, 86400, 172800]; // 1, 6, 12, 24, 48 hours
 const UNDO_SECONDS = 15; // keep in step with undo_last_word (allows 5 s more for latency) and HOLD_MS in send-push
 const MIN_TURN_SECONDS = 10;
@@ -1021,8 +1047,9 @@ const css = `
   }
   .player-row.selected {
     opacity: 1;
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--paper2));
+    border-color: rgb(var(--pc));
+    box-shadow: 0 0 0 1px rgb(var(--pc));
+    background: rgba(var(--pc), 0.14);
   }
   .player-words { margin-left: auto; font-size: 11px; font-family: 'DM Mono', monospace; color: var(--ink3); }
   .player-words::after { content: " words"; }
@@ -1032,11 +1059,33 @@ const css = `
   }
   /* Highlight one player's words: theirs get a marker, everyone else's fade */
   .story-box.focusing .word-chip { opacity: 0.38; transition: opacity 0.15s; }
-  .story-box.focusing .word-chip.focus { opacity: 1; color: #3a2813; text-decoration: none; background: none; }
-  .story-box.focusing .word-chip.focus .hl {
-    background: rgba(255, 196, 60, 0.6);
+  .story-box.focusing .word-chip.focus,
+  .story-box.colors .word-chip { opacity: 1; color: #3a2813; text-decoration: none; background: none; }
+  .story-box.focusing .word-chip.focus .hl,
+  .story-box.colors .word-chip .hl {
+    background: rgba(var(--pc), 0.6);
     border-radius: 3px;
-    box-shadow: 0 0 0 1px rgba(255, 196, 60, 0.6);
+    box-shadow: 0 0 0 1px rgba(var(--pc), 0.6);
+  }
+  .story-box.colors.focusing .word-chip:not(.focus) { opacity: 0.38; }
+  .story-box.colors .word-chip .hl { background: rgba(var(--pc), 0.45); box-shadow: 0 0 0 1px rgba(var(--pc), 0.45); }
+  .story-box.colors.focusing .word-chip.focus .hl { background: rgba(var(--pc), 0.7); }
+  .pc-dot {
+    display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    background: rgb(var(--pc)); border: 1px solid rgba(0, 0, 0, 0.25);
+    margin-right: 7px; vertical-align: 0;
+  }
+  .story-meta { align-items: center; justify-content: space-between !important; gap: 8px; }
+  .story-meta > span:only-child { margin-left: auto; }
+  .colors-toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    font: inherit; font-size: 12px; color: var(--ink3); cursor: pointer;
+    background: transparent; border: 1px solid var(--border); border-radius: 99px; padding: 3px 10px;
+  }
+  .colors-toggle.on { color: var(--ink); border-color: var(--ink3); background: var(--paper2); }
+  .colors-swatch {
+    width: 14px; height: 10px; border-radius: 3px;
+    background: linear-gradient(90deg, rgb(255,196,60) 0 33%, rgb(80,160,255) 33% 66%, rgb(255,130,180) 66%);
   }
   .left-tag {
     font-size: 11px;
@@ -2024,6 +2073,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const [applyingTime, setApplyingTime] = useState(false);
   const lastAdvanceRef = useRef(0);
   const [focusUser, setFocusUser] = useState(null); // player whose words are highlighted in the story
+  const [colorsOn, setColorsOn] = useState(getPlayerColorsOn); // colour every word by its author
   const storyRef = useRef(null);
   const bottomRef = useRef(null); // just below the turn controls; the story opens scrolled to here
   const scrolledForRef = useRef(null);
@@ -2077,6 +2127,10 @@ function GamePlayScreen({ gameId, userId, onBack }) {
     requestAnimationFrame(go);
     document.fonts?.ready.then(() => { if (scrolledForRef.current === gameId) requestAnimationFrame(go); });
   }, [loading, gameId]);
+
+  function toggleColors() {
+    setColorsOn(on => { savePlayerColorsOn(!on); return !on; });
+  }
 
   function toggleFocus(uid) {
     const next = focusUser === uid ? null : uid;
@@ -2321,6 +2375,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const focusPlayer = focusUser ? game.game_players?.find(p => p.user_id === focusUser) : null;
   const wordCounts = words.reduce((m, w) => { m[w.user_id] = (m[w.user_id] || 0) + 1; return m; }, {});
   const focusCount = focusUser ? wordCounts[focusUser] || 0 : 0;
+  const colorOf = Object.fromEntries((game.game_players || []).map(p => [p.user_id, playerColor(p)]));
 
   return (
     <>
@@ -2337,12 +2392,12 @@ function GamePlayScreen({ gameId, userId, onBack }) {
 
         {focusPlayer && (
           <div className="focus-bar">
-            <span>Showing <b>@{focusPlayer.profiles?.username}</b>'s words ({focusCount})</span>
+            <span><span className="pc-dot" style={{ "--pc": colorOf[focusUser] }} />Showing <b>@{focusPlayer.profiles?.username}</b>'s words ({focusCount})</span>
             <button className="btn btn-ghost btn-sm" onClick={() => setFocusUser(null)}>✕ Clear</button>
           </div>
         )}
 
-        <div className={`story-box ${focusUser ? "focusing" : ""}`} ref={storyRef}>
+        <div className={`story-box ${focusUser ? "focusing" : ""} ${colorsOn ? "colors" : ""}`} ref={storyRef}>
           {words.length === 0
             ? <span className="story-empty">The story begins…</span>
             : words.map((w, i) => {
@@ -2354,7 +2409,8 @@ function GamePlayScreen({ gameId, userId, onBack }) {
                 : w.break_before === "line" ? <br />
                 : " ";
               return (
-                <span key={w.id} className={`word-chip ${w.user_id === userId ? "mine" : ""} ${focusUser && w.user_id === focusUser ? "focus" : ""}`}>
+                <span key={w.id} style={{ "--pc": colorOf[w.user_id] || PLAYER_COLORS[0] }}
+                  className={`word-chip ${w.user_id === userId ? "mine" : ""} ${focusUser && w.user_id === focusUser ? "focus" : ""}`}>
                   {attach ? <span className="hl">{tail}</span> : ""}
                   {sep}
                   <span className={`hl ${w.bold ? "w-bold" : ""} ${w.italic ? "w-italic" : ""}`}>{body}</span>
@@ -2363,7 +2419,14 @@ function GamePlayScreen({ gameId, userId, onBack }) {
             })}
         </div>
 
-        <div className="story-meta">{words.length} {words.length === 1 ? "word" : "words"}</div>
+        <div className="story-meta">
+          {words.length > 0 && (
+            <button type="button" className={`colors-toggle ${colorsOn ? "on" : ""}`} aria-pressed={colorsOn} onClick={toggleColors}>
+              <span className="colors-swatch" /> Player colors {colorsOn ? "on" : "off"}
+            </button>
+          )}
+          <span>{words.length} {words.length === 1 ? "word" : "words"}</span>
+        </div>
 
         {game.status === "completed" && me && (
           <div className="action-row">
@@ -2487,11 +2550,12 @@ function GamePlayScreen({ gameId, userId, onBack }) {
             type="button"
             className={`player-row ${p.left_at ? "left" : ""} ${focusUser === p.user_id ? "selected" : ""}`}
             key={p.user_id}
+            style={{ "--pc": colorOf[p.user_id] }}
             aria-pressed={focusUser === p.user_id}
             onClick={() => toggleFocus(p.user_id)}
           >
             <Avatar username={p.profiles?.username} url={p.profiles?.avatar_url} />
-            <span className="player-name">@{p.profiles?.username}</span>
+            <span className="player-name"><span className="pc-dot" style={{ "--pc": colorOf[p.user_id] }} />@{p.profiles?.username}</span>
             <span className="player-words">{wordCounts[p.user_id] || 0}</span>
             {p.left_at && <span className="left-tag">{p.kicked_at ? "timed out" : "left"}</span>}
             {!p.left_at && p.user_id === game.current_turn_user_id && game.status === "active" && (
