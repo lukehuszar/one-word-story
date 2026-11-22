@@ -1070,6 +1070,17 @@ const css = `
   .story-box.colors.focusing .word-chip:not(.focus) { opacity: 0.38; }
   .story-box.colors .word-chip .hl { background: rgba(var(--pc), 0.45); box-shadow: 0 0 0 1px rgba(var(--pc), 0.45); }
   .story-box.colors.focusing .word-chip.focus .hl { background: rgba(var(--pc), 0.7); }
+  .story-box.colors .word-chip { cursor: pointer; }
+  .word-tip {
+    position: absolute; z-index: 5; transform: translate(-50%, -100%);
+    display: inline-flex; align-items: center; white-space: nowrap;
+    font-family: 'DM Mono', monospace; font-size: 13px; color: var(--paper);
+    background: var(--ink); border: none; border-radius: 99px; padding: 5px 12px; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); text-shadow: none;
+    animation: tip-in 0.12s ease-out;
+  }
+  .word-tip.below { transform: translate(-50%, 0); }
+  @keyframes tip-in { from { opacity: 0; } to { opacity: 1; } }
   .pc-dot {
     display: inline-block; width: 10px; height: 10px; border-radius: 50%;
     background: rgb(var(--pc)); border: 1px solid rgba(0, 0, 0, 0.25);
@@ -2074,6 +2085,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const lastAdvanceRef = useRef(0);
   const [focusUser, setFocusUser] = useState(null); // player whose words are highlighted in the story
   const [colorsOn, setColorsOn] = useState(getPlayerColorsOn); // colour every word by its author
+  const [wordTip, setWordTip] = useState(null); // { uid, x, y, below }: "who wrote this" label in colour mode
   const storyRef = useRef(null);
   const bottomRef = useRef(null); // just below the turn controls; the story opens scrolled to here
   const scrolledForRef = useRef(null);
@@ -2130,7 +2142,28 @@ function GamePlayScreen({ gameId, userId, onBack }) {
 
   function toggleColors() {
     setColorsOn(on => { savePlayerColorsOn(!on); return !on; });
+    setWordTip(null);
   }
+
+  // Colour mode: tapping a word shows who wrote it, just above the word (below it on the top line)
+  function showWordTip(e, uid) {
+    if (!colorsOn || !storyRef.current) return;
+    if (wordTip && wordTip.uid === uid && wordTip.target === e.currentTarget) { setWordTip(null); return; }
+    const box = storyRef.current.getBoundingClientRect();
+    const rects = e.currentTarget.getClientRects();
+    const r = [...rects].find(r => e.clientX >= r.left - 2 && e.clientX <= r.right + 2 && e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2) || rects[rects.length - 1];
+    if (!r) return;
+    const x = Math.min(Math.max(r.left + r.width / 2 - box.left, 60), box.width - 60);
+    const below = r.top - box.top < 44;
+    setWordTip({ uid, target: e.currentTarget, x, y: below ? r.bottom - box.top + 6 : r.top - box.top - 6, below });
+  }
+
+  // The label goes away on its own after a few seconds
+  useEffect(() => {
+    if (!wordTip) return;
+    const id = setTimeout(() => setWordTip(null), 3000);
+    return () => clearTimeout(id);
+  }, [wordTip]);
 
   function toggleFocus(uid) {
     const next = focusUser === uid ? null : uid;
@@ -2410,6 +2443,7 @@ function GamePlayScreen({ gameId, userId, onBack }) {
                 : " ";
               return (
                 <span key={w.id} style={{ "--pc": colorOf[w.user_id] || PLAYER_COLORS[0] }}
+                  onClick={colorsOn ? (e) => showWordTip(e, w.user_id) : undefined}
                   className={`word-chip ${w.user_id === userId ? "mine" : ""} ${focusUser && w.user_id === focusUser ? "focus" : ""}`}>
                   {attach ? <span className="hl">{tail}</span> : ""}
                   {sep}
@@ -2417,6 +2451,19 @@ function GamePlayScreen({ gameId, userId, onBack }) {
                 </span>
               );
             })}
+          {colorsOn && wordTip && (() => {
+            const author = game.game_players?.find(p => p.user_id === wordTip.uid);
+            return (
+              <button
+                type="button"
+                className={`word-tip ${wordTip.below ? "below" : ""}`}
+                style={{ left: wordTip.x, top: wordTip.y, "--pc": colorOf[wordTip.uid] }}
+                onClick={() => { setWordTip(null); toggleFocus(wordTip.uid); }}
+              >
+                <span className="pc-dot" />@{author?.profiles?.username || "someone"}
+              </button>
+            );
+          })()}
         </div>
 
         <div className="story-meta">
@@ -2427,6 +2474,9 @@ function GamePlayScreen({ gameId, userId, onBack }) {
           )}
           <span>{words.length} {words.length === 1 ? "word" : "words"}</span>
         </div>
+        {colorsOn && words.length > 0 && (
+          <div className="username-hint" style={{ margin: "-8px 4px 16px" }}>Tap a word to see who wrote it.</div>
+        )}
 
         {game.status === "completed" && me && (
           <div className="action-row">
