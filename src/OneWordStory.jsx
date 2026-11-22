@@ -29,11 +29,16 @@ const DEEP_LINK_GAME = (() => {
 const PUNCT = `.,!?;:"'“”‘’()…—–`;
 const P = PUNCT.replace(/[\]\\^-]/g, "\\$&");
 
-// [tail + space]? [0-2 punct] word [0-2 punct]
-//   tail   = 1–2 punctuation marks that attach to the PREVIOUS word (e.g. ". " or '." ')
-//   prefix = 0–2 marks before the word (e.g. “ or ("), suffix = 0–2 marks after (e.g. !")
+// [tail + space]? [0-4 punct] word [0-4 punct]
+//   tail   = 1–4 punctuation marks that attach to the PREVIOUS word (e.g. ". " or '..." ')
+//   prefix = 0–4 marks before the word (e.g. “ or ..."), suffix = 0–4 marks after (e.g. ..." or !")
+//   word   = letters/digits/_ with ' or - inside; digits may have , or . between them (4,000 or 3.14)
+// Keep in step with submit_word in the database.
+const MAX_MARKS = 4;
 const ENTRY_RE = new RegExp(
-  `^(?:([${P}]{1,2})\\s+)?([${P}]{0,2})([\\p{L}\\p{N}_][\\p{L}\\p{N}_'’-]*)([${P}]{0,2})$`,
+  `^(?:([${P}]{1,${MAX_MARKS}})\\s+)?([${P}]{0,${MAX_MARKS}})` +
+  `([\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_'’-]|(?<=\\p{Nd})[.,](?=\\p{Nd}))*)` +
+  `([${P}]{0,${MAX_MARKS}})$`,
   "u"
 );
 
@@ -68,7 +73,7 @@ function parseEntry(input) {
 // Lenient on purpose so older entries (no tail) always render fine.
 function splitEntry(rawText) {
   const text = straighten(rawText); // also fixes older entries saved with curly quotes
-  const m = /^([^\s\p{L}\p{N}]{1,3})\s+(.+)$/u.exec(text);
+  const m = /^([^\s\p{L}\p{N}]{1,4})\s+(.+)$/u.exec(text);
   return m
     ? { tail: curlQuotes(m[1], true), body: curlQuotes(m[2]) } // a tail closes the previous word, so its quotes close
     : { tail: "", body: curlQuotes(text) };
@@ -269,7 +274,7 @@ async function submitWord(game, word, fmt = {}) {
   // Same check the server runs, so mistakes get instant feedback without a round trip
   if (!parseEntry(word))
     throw new Error(
-      'Use one word, with up to 2 punctuation marks before and 2 after (e.g. "Heavens!"). To end the previous sentence, start with punctuation and a space (e.g. ". Then,").'
+      'Use one word or number, with up to 4 punctuation marks before and 4 after (e.g. "Heavens!" or "Wait..."). To end the previous sentence, start with punctuation and a space (e.g. ". Then,").'
     );
   await rpc("submit_word", {
     p_game: game.id,
@@ -1010,6 +1015,29 @@ const css = `
   .action-row .reopen-btn { flex: 1 1 100%; }
   .end-game-row { gap: 8px; }
   .player-row.left { opacity: 0.55; }
+  button.player-row {
+    width: 100%; text-align: left; color: inherit; font: inherit; font-size: 14px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .player-row.selected {
+    opacity: 1;
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--paper2));
+  }
+  .player-words { margin-left: auto; font-size: 11px; font-family: 'DM Mono', monospace; color: var(--ink3); }
+  .player-words::after { content: " words"; }
+  .focus-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 13px; color: var(--ink2); margin-bottom: 8px;
+  }
+  /* Highlight one player's words: theirs get a marker, everyone else's fade */
+  .story-box.focusing .word-chip { opacity: 0.38; transition: opacity 0.15s; }
+  .story-box.focusing .word-chip.focus { opacity: 1; color: #3a2813; text-decoration: none; background: none; }
+  .story-box.focusing .word-chip.focus .hl {
+    background: rgba(255, 196, 60, 0.6);
+    border-radius: 3px;
+    box-shadow: 0 0 0 1px rgba(255, 196, 60, 0.6);
+  }
   .left-tag {
     font-size: 11px;
     font-family: 'DM Mono', monospace;
@@ -1995,6 +2023,10 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const [draftSeconds, setDraftSeconds] = useState(null); // turn time being edited, not yet saved
   const [applyingTime, setApplyingTime] = useState(false);
   const lastAdvanceRef = useRef(0);
+  const [focusUser, setFocusUser] = useState(null); // player whose words are highlighted in the story
+  const storyRef = useRef(null);
+  const bottomRef = useRef(null); // just below the turn controls; the story opens scrolled to here
+  const scrolledForRef = useRef(null);
   const [, setNow] = useState(Date.now()); // forces re-render so the countdown updates
 
   const showToast = (msg) => {
@@ -2035,6 +2067,22 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   }, [gameId]);
 
   useEffect(() => { loadGame(true); }, [loadGame]);
+
+  // Open every story at the bottom (the end of the text and the turn controls), whoever's turn it is.
+  // Runs once per story; again when fonts finish loading, since they change the story's height.
+  useEffect(() => {
+    if (loading || scrolledForRef.current === gameId) return;
+    scrolledForRef.current = gameId;
+    const go = () => bottomRef.current?.scrollIntoView({ block: "end" });
+    requestAnimationFrame(go);
+    document.fonts?.ready.then(() => { if (scrolledForRef.current === gameId) requestAnimationFrame(go); });
+  }, [loading, gameId]);
+
+  function toggleFocus(uid) {
+    const next = focusUser === uid ? null : uid;
+    setFocusUser(next);
+    if (next) storyRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
 
   // Discard an unsaved timer edit whenever the saved value changes
   useEffect(() => { setDraftSeconds(null); }, [game?.turn_time_limit_seconds]);
@@ -2270,6 +2318,9 @@ function GamePlayScreen({ gameId, userId, onBack }) {
   const currentSeconds = turnSeconds(game);
   const lastWord = words[words.length - 1];
   const canUndo = game.status === "active" && undoLeft > 0 && lastWord?.user_id === userId;
+  const focusPlayer = focusUser ? game.game_players?.find(p => p.user_id === focusUser) : null;
+  const wordCounts = words.reduce((m, w) => { m[w.user_id] = (m[w.user_id] || 0) + 1; return m; }, {});
+  const focusCount = focusUser ? wordCounts[focusUser] || 0 : 0;
 
   return (
     <>
@@ -2284,7 +2335,14 @@ function GamePlayScreen({ gameId, userId, onBack }) {
           <div className="completed-banner">This story is complete.</div>
         )}
 
-        <div className="story-box">
+        {focusPlayer && (
+          <div className="focus-bar">
+            <span>Showing <b>@{focusPlayer.profiles?.username}</b>'s words ({focusCount})</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => setFocusUser(null)}>✕ Clear</button>
+          </div>
+        )}
+
+        <div className={`story-box ${focusUser ? "focusing" : ""}`} ref={storyRef}>
           {words.length === 0
             ? <span className="story-empty">The story begins…</span>
             : words.map((w, i) => {
@@ -2296,10 +2354,10 @@ function GamePlayScreen({ gameId, userId, onBack }) {
                 : w.break_before === "line" ? <br />
                 : " ";
               return (
-                <span key={w.id} className={`word-chip ${w.user_id === userId ? "mine" : ""}`}>
-                  {attach ? tail : ""}
+                <span key={w.id} className={`word-chip ${w.user_id === userId ? "mine" : ""} ${focusUser && w.user_id === focusUser ? "focus" : ""}`}>
+                  {attach ? <span className="hl">{tail}</span> : ""}
                   {sep}
-                  <span className={`${w.bold ? "w-bold" : ""} ${w.italic ? "w-italic" : ""}`}>{body}</span>
+                  <span className={`hl ${w.bold ? "w-bold" : ""} ${w.italic ? "w-italic" : ""}`}>{body}</span>
                 </span>
               );
             })}
@@ -2408,12 +2466,14 @@ function GamePlayScreen({ gameId, userId, onBack }) {
 
             {isMyTurn && (
               <div className="username-hint" style={{ marginBottom: 12 }}>
-                Up to 2 punctuation marks before and after your word. Start with &quot;. &quot; to end the previous sentence. A break starts your word on a new line or paragraph.
+                Up to 4 punctuation marks before and after your word (so ... works). Numbers like 4,000 count as a word. Start with &quot;. &quot; to end the previous sentence. A break starts your word on a new line or paragraph.
               </div>
             )}
 
           </>
         )}
+
+        <div ref={bottomRef} />
 
         <div className="play-nav-row">
           <button className="btn btn-ghost btn-sm" onClick={onBack}>← Games</button>
@@ -2421,17 +2481,25 @@ function GamePlayScreen({ gameId, userId, onBack }) {
         </div>
 
         <div className="section-label" style={{ marginTop: 24 }}>Players</div>
+        <div className="username-hint" style={{ marginTop: -4, marginBottom: 8 }}>Tap a player to highlight their words.</div>
         {playerOrder?.map(p => (
-          <div className={`player-row ${p.left_at ? "left" : ""}`} key={p.user_id}>
+          <button
+            type="button"
+            className={`player-row ${p.left_at ? "left" : ""} ${focusUser === p.user_id ? "selected" : ""}`}
+            key={p.user_id}
+            aria-pressed={focusUser === p.user_id}
+            onClick={() => toggleFocus(p.user_id)}
+          >
             <Avatar username={p.profiles?.username} url={p.profiles?.avatar_url} />
             <span className="player-name">@{p.profiles?.username}</span>
-            {p.left_at && <span className="left-tag">left</span>}
+            <span className="player-words">{wordCounts[p.user_id] || 0}</span>
+            {p.left_at && <span className="left-tag">{p.kicked_at ? "timed out" : "left"}</span>}
             {!p.left_at && p.user_id === game.current_turn_user_id && game.status === "active" && (
               <span style={{ fontSize: 11, fontFamily: "'DM Mono', monospace", color: "var(--accent)", background: "color-mix(in srgb, var(--accent) 10%, transparent)", padding: "2px 8px", borderRadius: 99 }}>
                 current
               </span>
             )}
-          </div>
+          </button>
         ))}
 
         {game.status === "active" && !hasLeft && (
