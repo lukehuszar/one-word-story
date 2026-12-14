@@ -2063,6 +2063,28 @@ function CreateGameScreen({ userId, onBack, onCreated }) {
   );
 }
 
+// The database returns at most 1000 rows per request, so a long story is read in pages of 1000.
+// The first page also brings the total; the rest are fetched in parallel. Returns null on error
+// (the caller keeps what it already has rather than showing a cut-off story).
+const WORD_PAGE = 1000;
+async function fetchAllWords(gameId) {
+  const page = (from) => supabase
+    .from("story_words")
+    .select("*", from === 0 ? { count: "exact" } : undefined)
+    .eq("game_id", gameId)
+    .order("word_order")
+    .range(from, from + WORD_PAGE - 1);
+  const first = await page(0);
+  if (first.error) return null;
+  const total = first.count ?? first.data.length;
+  if (total <= WORD_PAGE) return first.data;
+  const rest = await Promise.all(
+    Array.from({ length: Math.ceil(total / WORD_PAGE) - 1 }, (_, i) => page((i + 1) * WORD_PAGE))
+  );
+  if (rest.some(r => r.error)) return null;
+  return first.data.concat(...rest.map(r => r.data));
+}
+
 function GamePlayScreen({ gameId, userId, onBack }) {
   const [game, setGame] = useState(null);
   const [words, setWords] = useState([]);
@@ -2118,13 +2140,8 @@ function GamePlayScreen({ gameId, userId, onBack }) {
       }
     }
 
-    const { data: w } = await supabase
-      .from("story_words")
-      .select("*, profiles(username)")
-      .eq("game_id", gameId)
-      .order("word_order");
-
-    setWords(w || []);
+    const w = await fetchAllWords(gameId);
+    if (w) setWords(w);
     setLoading(false);
   }, [gameId]);
 
