@@ -2705,8 +2705,51 @@ function installDismissed() {
   try { return localStorage.getItem(INSTALL_DISMISSED_KEY) === "1"; } catch { return false; }
 }
 
+// Automatic updates. The service worker takes over as soon as a new version has downloaded
+// (sw.js: skipWaiting + clients.claim); this reloads the page onto it. It never reloads while
+// someone has a word typed in a text box: then it waits until the app goes to the background.
+// The app checks for a new version on start, whenever it comes back on screen, and every 30 minutes,
+// because an installed app that's only ever resumed never navigates and so never checks by itself.
+const UPDATE_CHECK_MS = 30 * 60 * 1000;
+function hasUnsentTyping() {
+  const el = document.activeElement;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && el.value.trim() !== "";
+}
+function useAutoUpdate(registration) {
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const hadController = !!navigator.serviceWorker.controller; // first install: nothing to replace
+    let reloading = false;
+    const reloadNow = () => { if (!reloading) { reloading = true; window.location.reload(); } };
+    const onHidden = () => { if (document.visibilityState === "hidden") reloadNow(); };
+    const onControllerChange = () => {
+      if (!hadController || reloading) return;
+      if (hasUnsentTyping()) document.addEventListener("visibilitychange", onHidden);
+      else reloadNow();
+    };
+    navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+    return () => {
+      navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!registration) return;
+    const check = () => { registration.update().catch(() => { /* offline: try again later */ }); };
+    const onVisible = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", onVisible);
+    const id = setInterval(check, UPDATE_CHECK_MS);
+    return () => { document.removeEventListener("visibilitychange", onVisible); clearInterval(id); };
+  }, [registration]);
+}
+
 function PwaBanners({ showInstall, aboveFab }) {
-  const { needRefresh: [needRefresh], updateServiceWorker } = useRegisterSW();
+  const [registration, setRegistration] = useState(null);
+  const { needRefresh: [needRefresh], updateServiceWorker } = useRegisterSW({
+    onRegisteredSW(_url, reg) { if (reg) setRegistration(reg); },
+  });
+  useAutoUpdate(registration);
   const [installEvent, setInstallEvent] = useState(null);
   const [dismissed, setDismissed] = useState(installDismissed);
 

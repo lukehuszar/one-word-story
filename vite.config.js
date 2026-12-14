@@ -11,7 +11,8 @@ export default defineConfig({
       strategies: 'injectManifest',
       srcDir: 'src',
       filename: 'sw.js',
-      // 'prompt': a new version waits until the user taps "Update" (no surprise reloads mid-story).
+      // 'prompt' here only means the plugin doesn't reload by itself; sw.js takes over at once and
+      // useAutoUpdate in OneWordStory.jsx reloads the page when it's safe (automatic updates).
       registerType: 'prompt',
       injectRegister: false,
       manifest: {

@@ -10,7 +10,12 @@ cleanupOutdatedCaches();
 // Any page navigation gets the cached index.html (single-page app), except files that have their own URL.
 registerRoute(new NavigationRoute(createHandlerBoundToURL("/index.html")));
 
-// The page asks the waiting worker to take over when the user taps "Update".
+// Updates are automatic: a new version takes over as soon as it has downloaded, instead of waiting
+// for every open copy of the app to close. The page then reloads itself when it's safe (see PwaBanners).
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+// Older pages ask the waiting worker to take over when the user taps "Update"; still honoured.
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
 });
